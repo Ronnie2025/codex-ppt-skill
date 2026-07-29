@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from PIL import Image
 
 
 VALID_SOURCE_TYPES = {"imagegen_asset", "api_generated_asset", "provided_asset"}
+SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,7 +27,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--grid-manifest", help="JSON prompt/grid manifest. Supports one or many grids.")
     parser.add_argument("--out-dir", required=True, help="Output directory for cut PNG assets.")
     parser.add_argument("--manifest-out", help="Optional asset_manifest.json output path.")
-    parser.add_argument("--source-type", default="imagegen_asset", choices=sorted(VALID_SOURCE_TYPES), help="Source type written to manifest.")
+    parser.add_argument(
+        "--source-type",
+        choices=sorted(VALID_SOURCE_TYPES),
+        help="Source type written to the manifest. Required unless every grid manifest entry declares source_type.",
+    )
     parser.add_argument("--background", default="chroma", choices=["chroma", "white", "auto"], help="Background removal mode.")
     parser.add_argument("--chroma", default="00ff00", help="Chroma key color as RRGGBB. Default: 00ff00.")
     parser.add_argument("--tolerance", type=int, default=70, help="Background color distance tolerance.")
@@ -50,6 +57,22 @@ def load_names(value: str | list[Any]) -> list[str]:
         data = json.loads(path.read_text(encoding="utf-8"))
         return load_names(data)
     return [x.strip() for x in value.split(",") if x.strip()]
+
+
+def validate_safe_slug(value: str) -> str:
+    if not SAFE_SLUG_RE.fullmatch(value):
+        raise SystemExit(
+            f"unsafe semantic_unit_id/name: {value!r}; use only ASCII letters, digits, underscores, and hyphens"
+        )
+    return value
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def hex_rgb(value: str) -> tuple[int, int, int]:
@@ -161,6 +184,11 @@ def normalize_grid_specs(args: argparse.Namespace) -> list[dict[str, Any]]:
             if not rows or not cols:
                 raise SystemExit("grid manifest entry missing rows/cols")
             objects = spec.get("objects") or spec.get("names")
+            source_type = spec.get("source_type") or args.source_type
+            if not source_type:
+                raise SystemExit(
+                    "grid manifest entry missing explicit source_type; set source_type in the entry or pass --source-type"
+                )
             specs.append({
                 "grid": str(grid_path),
                 "rows": int(rows),
@@ -169,7 +197,7 @@ def normalize_grid_specs(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "prompt_id": spec.get("prompt_id"),
                 "source_reference": spec.get("source_reference") or spec.get("reference"),
                 "quality_notes": spec.get("quality_notes"),
-                "source_type": spec.get("source_type") or args.source_type,
+                "source_type": source_type,
                 "background": spec.get("background") or args.background,
                 "chroma": spec.get("chroma") or args.chroma,
                 "tolerance": int(spec.get("tolerance") or args.tolerance),
@@ -177,6 +205,8 @@ def normalize_grid_specs(args: argparse.Namespace) -> list[dict[str, Any]]:
         return specs
     if not (args.grid and args.rows and args.cols and args.names):
         raise SystemExit("either --grid-manifest or --grid/--rows/--cols/--names is required")
+    if not args.source_type:
+        raise SystemExit("--source-type is required when using --grid/--rows/--cols/--names")
     return [{
         "grid": args.grid,
         "rows": args.rows,
@@ -202,17 +232,22 @@ def manifest_path_for(out: Path, manifest_out: str | None, absolute: bool) -> st
 
 
 def cut_one_grid(spec: dict[str, Any], out_dir: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
-    names = spec["names"]
+    names = [validate_safe_slug(str(name)) for name in spec["names"]]
     rows = int(spec["rows"])
     cols = int(spec["cols"])
     expected = rows * cols
     if len(names) != expected:
         raise SystemExit(f"expected {expected} names for {rows}x{cols}, got {len(names)}")
     source_type = spec.get("source_type") or args.source_type
+    if not source_type:
+        raise SystemExit("source_type must be explicitly provided")
     if source_type not in VALID_SOURCE_TYPES:
         raise SystemExit(f"invalid source_type: {source_type}")
 
     grid_path = Path(spec["grid"])
+    if not grid_path.exists():
+        raise SystemExit(f"grid image missing: {grid_path}")
+    generated_output_sha256 = sha256_file(grid_path)
     src = Image.open(grid_path).convert("RGBA")
     cell_w = src.width / cols
     cell_h = src.height / rows
@@ -231,18 +266,26 @@ def cut_one_grid(spec: dict[str, Any], out_dir: Path, args: argparse.Namespace) 
         asset = remove_background(asset, spec.get("background") or args.background, chroma, int(spec.get("tolerance") or args.tolerance))
         asset = remove_small_components(asset, args.min_component_area)
         asset = trim_alpha(asset, args.trim_pad)
-        out = out_dir / f"{name}.png"
+        out = (out_dir / f"{name}.png").resolve()
+        try:
+            out.relative_to(out_dir.resolve())
+        except ValueError:
+            raise SystemExit(f"refusing output path outside --out-dir: {out}") from None
         asset.save(out)
         manifest.append({
             "semantic_unit_id": name,
             "source_type": source_type,
             "asset_path": manifest_path_for(out, args.manifest_out, args.absolute_paths),
+            "asset_sha256": sha256_file(out),
             "semantic_unit_count": 1,
             "generated_grid": str(grid_path),
+            "generated_output": str(grid_path),
+            "generated_output_sha256": generated_output_sha256,
             "grid_cell": [row, col],
             "prompt_id": spec.get("prompt_id"),
             "source_reference": spec.get("source_reference"),
             "quality_notes": spec.get("quality_notes"),
+            "qa_status": "PENDING",
         })
     return manifest
 

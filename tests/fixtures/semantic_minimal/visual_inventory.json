@@ -32,7 +32,7 @@
     },
     {
       "id": "domain_icon_01",
-      "class": "imagegen_asset",
+      "class": "provided_asset",
       "bbox_px": [220, 270, 260, 260],
       "semantic_unit_count": 1
     }

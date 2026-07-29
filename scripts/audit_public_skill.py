@@ -17,6 +17,12 @@ DEFAULT_BLOCK_PATTERNS = [
     r"(?i)(api[_-]?key|OPENAI_API_KEY|password|passwd|cookie|secret|token)\s*[:=]",
 ]
 
+SAFE_GITHUB_SECRET_REFERENCE = re.compile(
+    r"^\s*[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|API_KEY)\s*:\s*"
+    r"\$\{\{\s*(?:github\.token|secrets\.[A-Z0-9_]+)\s*\}\}\s*$",
+    re.IGNORECASE,
+)
+
 PROJECT_RESIDUE_PATTERNS: list[str] = []
 
 TEXT_SUFFIXES = {
@@ -76,13 +82,19 @@ def main() -> None:
         patterns.extend(re.compile(re.escape(p), re.IGNORECASE) for p in PROJECT_RESIDUE_PATTERNS)
 
     findings = []
-    for path in sorted(p for p in root.rglob("*") if p.is_file() and should_scan(p)):
+    for path in sorted(
+        p
+        for p in root.rglob("*")
+        if p.is_file() and should_scan(p.relative_to(root))
+    ):
         rel = path.relative_to(root)
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
         for line_no, line in enumerate(text.splitlines(), start=1):
+            if SAFE_GITHUB_SECRET_REFERENCE.fullmatch(line):
+                continue
             for pattern in patterns:
                 if pattern.search(line):
                     findings.append((str(rel), line_no, pattern.pattern))

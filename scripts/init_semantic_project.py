@@ -15,10 +15,15 @@ SUBDIRS = [
     "reference",
     "reference_crops",
     "generated",
+    "generated/grids",
+    "generated/standalone",
     "assets",
+    "assets/by-slide",
     "render",
     "compare",
     "reports",
+    "reports/assets",
+    "reports/render",
     "prompts",
 ]
 
@@ -81,7 +86,7 @@ def main() -> None:
             "text_box_extra_room_pct": 12,
         },
         "image_fit": "uniform_contain_only",
-        "allowed_source_types": ["imagegen_asset", "api_generated_asset", "provided_asset"],
+        "allowed_source_types": ["imagegen_asset"],
         "forbidden_media": [
             "full_slide_reference_image",
             "near_full_slide_reference_image",
@@ -97,7 +102,8 @@ def main() -> None:
     prompt_stub = {
         "slide": 1,
         "prompt_id": "assets_cycle_1_grid_01",
-        "output": "generated/assets_cycle_1_grid_01.png",
+        "source_type": "imagegen_asset",
+        "output": "generated/grids/assets_cycle_1_grid_01.png",
         "grid": {"rows": 1, "cols": 1},
         "objects": [{"semantic_unit_id": "domain_icon_01", "description": "replace with target semantic visual"}],
         "prompt": "Create an isolated asset grid for a PowerPoint visual replica. Use the full reference and crops for style. No readable text, no numbers, no labels, no watermark.",
@@ -107,6 +113,8 @@ def main() -> None:
     (out / "visual_inventory.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "asset_anchors.json").write_text("[]\n", encoding="utf-8")
     (out / "asset_manifest.json").write_text("[]\n", encoding="utf-8")
+    (out / "generation_records.jsonl").write_text("", encoding="utf-8")
+    (out / "qa_decisions.jsonl").write_text("", encoding="utf-8")
     (out / "layout_rules.json").write_text(json.dumps(layout_rules, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "prompts" / "assets_cycle_1.jsonl").write_text(json.dumps(prompt_stub, ensure_ascii=False) + "\n", encoding="utf-8")
     (out / "conversion_report.md").write_text(
@@ -116,6 +124,11 @@ def main() -> None:
         "- Final assets: see `assets/`\n"
         "- Render comparison: see `compare/`\n"
         "- Validation reports: see `reports/`\n",
+        encoding="utf-8",
+    )
+    (out / "reference_crops" / "PROMPT_CONTEXT_ONLY.txt").write_text(
+        "Files in this directory are context inputs for imagegen only. "
+        "They must never be registered as generated/final assets or embedded in the PPTX.\n",
         encoding="utf-8",
     )
     print(json.dumps({"project": str(out), "references": len(references)}, ensure_ascii=False))

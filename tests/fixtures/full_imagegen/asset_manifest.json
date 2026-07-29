@@ -1,0 +1,15 @@
+[
+  {
+    "semantic_unit_id": "audio_waveform_01",
+    "source_type": "imagegen_asset",
+    "generation_mode": "standalone",
+    "prompt_id": "public_fixture_audio_waveform_v1",
+    "generated_output": "generated/audio-waveform-source.png",
+    "generated_output_sha256": "df8a7bdca7ce38cc49533365209ec6d19ad4798e987c8564f19298b66d5cf569",
+    "asset_path": "assets/audio-waveform.png",
+    "asset_sha256": "b0e576050885d4ea3c0db82fd20f1b9d319197fe3eb1d3adda007a6f899c3aa7",
+    "semantic_unit_count": 1,
+    "qa_status": "PASS",
+    "placement_rule": "uniform contain scaling; no one-axis stretch"
+  }
+]

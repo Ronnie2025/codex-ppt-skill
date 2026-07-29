@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run release gates
+        run: make PYTHON=python release-check
+
+      - name: Build reproducible skill archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          archive_name="imagegen-scene-ppt-${GITHUB_REF_NAME}.zip"
+          git archive --format=zip --prefix=imagegen-scene-ppt/ --output="dist/${archive_name}" "$GITHUB_SHA"
+          (
+            cd dist
+            sha256sum "${archive_name}" > "${archive_name}.sha256"
+          )
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "${GITHUB_REF_NAME}")
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" dist/* "${flags[@]}"

@@ -25,6 +25,10 @@ def fit_width(img: Image.Image, width: int) -> Image.Image:
     height = round(img.height * width / img.width)
     return img.resize((width, height), Image.LANCZOS)
 
+def pixel_data(image: Image.Image):
+    getter = getattr(image, "get_flattened_data", None)
+    return getter() if getter else image.getdata()
+
 
 def main() -> None:
     args = parse_args()
@@ -45,7 +49,7 @@ def main() -> None:
         diff = ImageChops.difference(ref, render_for_diff)
         stat = ImageStat.Stat(diff)
         mad = sum(stat.mean) / 3.0
-        changed = sum(1 for px in diff.getdata() if max(px) > 18) / (ref.width * ref.height)
+        changed = sum(1 for px in pixel_data(diff) if max(px) > 18) / (ref.width * ref.height)
         gray = ImageEnhance.Contrast(ImageOps.grayscale(diff)).enhance(2.2)
         heat = ImageOps.colorize(gray, black=(255, 255, 255), white=(255, 74, 74))
         overlay = Image.blend(ref, heat, 0.45)

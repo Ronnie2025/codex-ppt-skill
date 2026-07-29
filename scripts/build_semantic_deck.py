@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+import pptx
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -44,6 +46,13 @@ def parse_args() -> argparse.Namespace:
 
 def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def hex_to_rgb(value: str | None, default: str = "FFFFFF") -> RGBColor:
@@ -552,6 +561,8 @@ def main() -> None:
     blank = prs.slide_layouts[6]
     slides = {}
     report = {
+        "builder": "python-pptx portable fallback",
+        "builder_version": pptx.__version__,
         "text_objects": 0,
         "native_layout_objects": 0,
         "asset_objects": 0,
@@ -621,6 +632,11 @@ def main() -> None:
     out_pptx.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out_pptx)
     report["pptx"] = str(out_pptx)
+    report["pptx_sha256"] = sha256_file(out_pptx)
+    report["inventory_sha256"] = sha256_file(inventory_path)
+    report["manifest_sha256"] = sha256_file(manifest_path)
+    if args.layout_rules:
+        report["layout_rules_sha256"] = sha256_file(Path(args.layout_rules))
     report["slide_count"] = len(slides)
     report["layout_qa"] = qa_layout(records, report["text_placements"], args, args.slide_width, args.slide_height)
     report["layout_policy"] = {

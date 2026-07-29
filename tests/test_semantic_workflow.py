@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from PIL import Image, ImageDraw
+from pptx import Presentation
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +62,7 @@ class SemanticWorkflowTests(unittest.TestCase):
             shutil.rmtree(WORK)
         WORK.mkdir(parents=True)
 
-    def test_positive_multislide_workflow(self) -> None:
+    def test_positive_multislide_standard_workflow(self) -> None:
         make_grid(WORK / "generated" / "semantic_grid.png")
         make_reference(WORK / "reference" / "page-01.png")
         make_reference(WORK / "reference" / "page-02.png")
@@ -68,6 +71,7 @@ class SemanticWorkflowTests(unittest.TestCase):
             "grids": [
                 {
                     "prompt_id": "fixture_grid_01",
+                    "source_type": "provided_asset",
                     "output": "generated/semantic_grid.png",
                     "grid": {"rows": 2, "cols": 2},
                     "objects": [
@@ -142,6 +146,8 @@ class SemanticWorkflowTests(unittest.TestCase):
             "--require-anchors",
             "--stage",
             "build",
+            "--profile",
+            "standard",
             "--out",
             str(WORK / "reports" / "preflight.json"),
         )
@@ -178,10 +184,25 @@ class SemanticWorkflowTests(unittest.TestCase):
             str(WORK / "reports" / "build_report.json"),
             "--full-slide-size",
             "1920x1080",
+            "--profile",
+            "standard",
             "--out",
             str(WORK / "reports" / "validation_report.md"),
         )
-        self.assertIn('"status": "PASS"', result.stdout)
+        self.assertIn('"status": "DRAFT_ONLY"', result.stdout)
+        generated_manifest = json.loads((WORK / "asset_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(generated_manifest), 4)
+        for item in generated_manifest:
+            self.assertRegex(item["asset_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(item["generated_output_sha256"], r"^[0-9a-f]{64}$")
+            asset = Path(item["asset_path"])
+            if not asset.is_absolute():
+                asset = (WORK / asset).resolve()
+            self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), item["asset_sha256"])
+            self.assertEqual(
+                hashlib.sha256((WORK / "generated" / "semantic_grid.png").read_bytes()).hexdigest(),
+                item["generated_output_sha256"],
+            )
 
     def test_raw_crop_manifest_fails_preflight(self) -> None:
         inventory = {
@@ -219,6 +240,507 @@ class SemanticWorkflowTests(unittest.TestCase):
             "build",
             expect_ok=False,
         )
+
+    def test_grid_cut_requires_explicit_source_type(self) -> None:
+        make_grid(WORK / "generated" / "semantic_grid.png")
+        run_cmd(
+            "scripts/grid_cut.py",
+            "--grid",
+            str(WORK / "generated" / "semantic_grid.png"),
+            "--rows",
+            "2",
+            "--cols",
+            "2",
+            "--names",
+            "one,two,three,four",
+            "--out-dir",
+            str(WORK / "assets"),
+            expect_ok=False,
+        )
+
+    def test_grid_cut_rejects_path_traversal_name(self) -> None:
+        make_grid(WORK / "generated" / "semantic_grid.png")
+        escaped = WORK / "escaped.png"
+        run_cmd(
+            "scripts/grid_cut.py",
+            "--grid",
+            str(WORK / "generated" / "semantic_grid.png"),
+            "--rows",
+            "2",
+            "--cols",
+            "2",
+            "--names",
+            "safe,../../escaped,three,four",
+            "--source-type",
+            "imagegen_asset",
+            "--out-dir",
+            str(WORK / "assets"),
+            expect_ok=False,
+        )
+        self.assertFalse(escaped.exists())
+
+    def test_full_imagegen_preflight_requires_provenance(self) -> None:
+        asset = WORK / "assets" / "generated.png"
+        asset.parent.mkdir(parents=True)
+        Image.new("RGBA", (20, 20), (20, 80, 160, 255)).save(asset)
+        inventory = {
+            "slide_size_px": [1920, 1080],
+            "items": [
+                {
+                    "id": "generated_asset",
+                    "class": "imagegen_asset",
+                    "bbox_px": [10, 10, 100, 100],
+                    "semantic_unit_count": 1,
+                }
+            ],
+        }
+        manifest = [
+            {
+                "semantic_unit_id": "generated_asset",
+                "source_type": "imagegen_asset",
+                "asset_path": "assets/generated.png",
+                "semantic_unit_count": 1,
+            }
+        ]
+        (WORK / "visual_inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        (WORK / "asset_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        result = run_cmd(
+            "scripts/validate_semantic_inputs.py",
+            "--inventory",
+            str(WORK / "visual_inventory.json"),
+            "--manifest",
+            str(WORK / "asset_manifest.json"),
+            "--stage",
+            "build",
+            "--profile",
+            "full-imagegen",
+            expect_ok=False,
+        )
+        self.assertIn("missing prompt_id", result.stdout)
+        self.assertIn("missing generated output", result.stdout)
+        self.assertIn("asset_sha256 missing valid SHA-256", result.stdout)
+        self.assertIn("missing valid SHA-256", result.stdout)
+        self.assertIn("qa_status must be PASS", result.stdout)
+
+    def test_full_imagegen_preflight_rejects_reference_asset_path(self) -> None:
+        reference_dir = WORK / "reference_crops"
+        reference_dir.mkdir(parents=True)
+        asset = reference_dir / "copied.png"
+        Image.new("RGBA", (20, 20), (20, 80, 160, 255)).save(asset)
+        generated = WORK / "generated" / "output.png"
+        generated.parent.mkdir(parents=True)
+        Image.new("RGBA", (40, 40), (0, 255, 0, 255)).save(generated)
+        inventory = {
+            "slide_size_px": [1920, 1080],
+            "items": [
+                {
+                    "id": "copied_asset",
+                    "class": "imagegen_asset",
+                    "bbox_px": [10, 10, 100, 100],
+                    "semantic_unit_count": 1,
+                }
+            ],
+        }
+        manifest = [
+            {
+                "semantic_unit_id": "copied_asset",
+                "source_type": "imagegen_asset",
+                "asset_path": "reference_crops/copied.png",
+                "asset_sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
+                "semantic_unit_count": 1,
+                "generated_output": "generated/output.png",
+                "generated_output_sha256": hashlib.sha256(generated.read_bytes()).hexdigest(),
+                "prompt_id": "copied_asset_01",
+            }
+        ]
+        (WORK / "visual_inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        (WORK / "asset_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        result = run_cmd(
+            "scripts/validate_semantic_inputs.py",
+            "--inventory",
+            str(WORK / "visual_inventory.json"),
+            "--manifest",
+            str(WORK / "asset_manifest.json"),
+            "--stage",
+            "build",
+            "--profile",
+            "full-imagegen",
+            expect_ok=False,
+        )
+        self.assertIn("forbidden reference/reference_crops", result.stdout)
+
+    def test_standard_fixture_is_draft_only(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "semantic_minimal"
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "fixture.pptx"),
+        )
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "fixture.pptx"),
+            "--reference",
+            str(fixture / "reference" / "page-01.png"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--full-slide-size",
+            "1920x1080",
+            "--profile",
+            "standard",
+            "--out",
+            str(WORK / "fixture-validation.md"),
+        )
+        self.assertIn('"status": "DRAFT_ONLY"', result.stdout)
+
+    def test_real_imagegen_fixture_passes_strict_provenance(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        run_cmd(
+            "scripts/validate_semantic_inputs.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--generation-records",
+            str(fixture / "generation_records.jsonl"),
+            "--stage",
+            "build",
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "full-imagegen-preflight.json"),
+        )
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "full-imagegen.pptx"),
+            "--report",
+            str(WORK / "full-imagegen-build-report.json"),
+        )
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "full-imagegen.pptx"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--generation-records",
+            str(fixture / "generation_records.jsonl"),
+            "--build-report",
+            str(WORK / "full-imagegen-build-report.json"),
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "full-imagegen-validation.md"),
+        )
+        self.assertIn('"status": "PASS"', result.stdout)
+
+    def test_full_imagegen_preflight_rejects_generated_output_without_c2pa(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        generated = WORK / "generated" / "stripped.png"
+        asset = WORK / "assets" / "audio-waveform.png"
+        generated.parent.mkdir(parents=True)
+        asset.parent.mkdir(parents=True)
+        shutil.copy2(fixture / "assets" / "audio-waveform.png", generated)
+        shutil.copy2(fixture / "assets" / "audio-waveform.png", asset)
+        generated_hash = hashlib.sha256(generated.read_bytes()).hexdigest()
+        asset_hash = hashlib.sha256(asset.read_bytes()).hexdigest()
+        manifest = [
+            {
+                "semantic_unit_id": "audio_waveform_01",
+                "source_type": "imagegen_asset",
+                "generation_mode": "standalone",
+                "prompt_id": "stripped_imagegen_output_v1",
+                "generated_output": "generated/stripped.png",
+                "generated_output_sha256": generated_hash,
+                "asset_path": "assets/audio-waveform.png",
+                "asset_sha256": asset_hash,
+                "semantic_unit_count": 1,
+                "qa_status": "PASS",
+            }
+        ]
+        generation_record = {
+            "prompt_id": "stripped_imagegen_output_v1",
+            "tool": "image_gen.imagegen",
+            "mode": "standalone",
+            "semantic_unit_ids": ["audio_waveform_01"],
+            "output_path": "generated/stripped.png",
+            "output_sha256": generated_hash,
+            "qa_status": "PASS",
+        }
+        (WORK / "visual_inventory.json").write_text(
+            (fixture / "visual_inventory.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (WORK / "asset_manifest.json").write_text(
+            json.dumps(manifest),
+            encoding="utf-8",
+        )
+        (WORK / "generation_records.jsonl").write_text(
+            json.dumps(generation_record) + "\n",
+            encoding="utf-8",
+        )
+        result = run_cmd(
+            "scripts/validate_semantic_inputs.py",
+            "--inventory",
+            str(WORK / "visual_inventory.json"),
+            "--manifest",
+            str(WORK / "asset_manifest.json"),
+            "--generation-records",
+            str(WORK / "generation_records.jsonl"),
+            "--stage",
+            "build",
+            "--profile",
+            "full-imagegen",
+            expect_ok=False,
+        )
+        self.assertIn("missing OpenAI imagegen C2PA markers", result.stdout)
+
+    def test_full_imagegen_deck_rejects_unregistered_raster_media(self) -> None:
+        make_grid(WORK / "generated" / "semantic_grid.png")
+        grid_manifest = {
+            "prompt_id": "fixture_grid_01",
+            "source_type": "imagegen_asset",
+            "output": "generated/semantic_grid.png",
+            "rows": 1,
+            "cols": 1,
+            "objects": [{"semantic_unit_id": "domain_icon_01"}],
+            "background": "chroma",
+        }
+        (WORK / "grid_manifest.json").write_text(json.dumps(grid_manifest), encoding="utf-8")
+        # Use a one-cell image so the generated asset hash is deterministic and
+        # distinct from the adversarial undeclared raster added below.
+        Image.new("RGBA", (100, 100), (20, 80, 160, 255)).save(WORK / "generated" / "semantic_grid.png")
+        run_cmd(
+            "scripts/grid_cut.py",
+            "--grid-manifest",
+            str(WORK / "grid_manifest.json"),
+            "--out-dir",
+            str(WORK / "assets"),
+            "--manifest-out",
+            str(WORK / "asset_manifest.json"),
+        )
+        inventory = {
+            "slide_size_px": [1920, 1080],
+            "items": [
+                {"id": "title", "class": "text", "text": "Strict", "bbox_px": [100, 100, 600, 80]},
+                {
+                    "id": "domain_icon_01",
+                    "class": "imagegen_asset",
+                    "bbox_px": [100, 220, 200, 200],
+                    "semantic_unit_count": 1,
+                },
+            ],
+        }
+        (WORK / "visual_inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(WORK / "visual_inventory.json"),
+            "--manifest",
+            str(WORK / "asset_manifest.json"),
+            "--base-dir",
+            str(WORK),
+            "--out-pptx",
+            str(WORK / "strict.pptx"),
+        )
+        undeclared = WORK / "undeclared.png"
+        Image.new("RGBA", (25, 25), (255, 0, 0, 255)).save(undeclared)
+        with ZipFile(WORK / "strict.pptx", "a", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("ppt/media/undeclared.png", undeclared.read_bytes())
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "strict.pptx"),
+            "--manifest",
+            str(WORK / "asset_manifest.json"),
+            "--inventory",
+            str(WORK / "visual_inventory.json"),
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "strict-validation.md"),
+            expect_ok=False,
+        )
+        self.assertIn("unregistered media found", result.stdout)
+
+    def test_full_imagegen_deck_rejects_unregistered_non_png_media(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "non-png.pptx"),
+            "--report",
+            str(WORK / "non-png-build-report.json"),
+        )
+        with ZipFile(WORK / "non-png.pptx", "a", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("ppt/media/undeclared.emf", b"synthetic-emf-placeholder")
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "non-png.pptx"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--generation-records",
+            str(fixture / "generation_records.jsonl"),
+            "--build-report",
+            str(WORK / "non-png-build-report.json"),
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "non-png-validation.md"),
+            expect_ok=False,
+        )
+        self.assertIn("unregistered media found", result.stdout)
+        self.assertIn("non-PNG media found", result.stdout)
+
+    def test_deck_validator_enforces_zip_resource_limits(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "resource-limit.pptx"),
+        )
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "resource-limit.pptx"),
+            "--max-zip-members",
+            "1",
+            "--out",
+            str(WORK / "resource-limit-validation.md"),
+            expect_ok=False,
+        )
+        self.assertIn("above --max-zip-members=1", result.stderr)
+
+    def test_full_imagegen_deck_rejects_near_full_slide_picture_placement(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "near-full.pptx"),
+            "--report",
+            str(WORK / "near-full-build-report.json"),
+        )
+        presentation = Presentation(WORK / "near-full.pptx")
+        picture = next(shape for shape in presentation.slides[0].shapes if shape.shape_type == 13)
+        picture.left = 0
+        picture.top = 0
+        picture.width = presentation.slide_width
+        picture.height = presentation.slide_height
+        presentation.save(WORK / "near-full.pptx")
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "near-full.pptx"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--generation-records",
+            str(fixture / "generation_records.jsonl"),
+            "--build-report",
+            str(WORK / "near-full-build-report.json"),
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "near-full-validation.md"),
+            expect_ok=False,
+        )
+        self.assertIn("near-full-slide picture placement found", result.stdout)
+        self.assertIn("build report pptx_sha256 mismatch", result.stdout)
+
+    def test_full_imagegen_deck_rejects_reencoded_reference_context_asset(self) -> None:
+        fixture = ROOT / "tests" / "fixtures" / "full_imagegen"
+        forbidden_dir = WORK / "reference_crops"
+        forbidden_dir.mkdir(parents=True)
+        with Image.open(fixture / "assets" / "audio-waveform.png") as image:
+            image.convert("RGB").save(forbidden_dir / "reencoded.jpg", quality=92)
+        run_cmd(
+            "scripts/build_semantic_deck.py",
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--base-dir",
+            str(fixture),
+            "--out-pptx",
+            str(WORK / "forbidden-context.pptx"),
+            "--report",
+            str(WORK / "forbidden-context-build-report.json"),
+        )
+        result = run_cmd(
+            "scripts/validate_semantic_deck.py",
+            "--pptx",
+            str(WORK / "forbidden-context.pptx"),
+            "--manifest",
+            str(fixture / "asset_manifest.json"),
+            "--inventory",
+            str(fixture / "visual_inventory.json"),
+            "--generation-records",
+            str(fixture / "generation_records.jsonl"),
+            "--build-report",
+            str(WORK / "forbidden-context-build-report.json"),
+            "--forbidden-media-dir",
+            str(forbidden_dir),
+            "--profile",
+            "full-imagegen",
+            "--out",
+            str(WORK / "forbidden-context-validation.md"),
+            expect_ok=False,
+        )
+        self.assertIn("perceptually near-identical", result.stdout)
+
+    def test_public_audit_allows_github_token_reference_but_rejects_literal(self) -> None:
+        public_root = WORK / "public-skill"
+        workflow = public_root / ".github" / "workflows" / "release.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("env:\n  GH_" + "TOK" + "EN: ${{ github.token }}\n", encoding="utf-8")
+        run_cmd("scripts/audit_public_skill.py", "--root", str(public_root))
+
+        workflow.write_text("env:\n  GH_" + "TOK" + "EN: ghp_this_is_a_literal_secret\n", encoding="utf-8")
+        result = run_cmd(
+            "scripts/audit_public_skill.py",
+            "--root",
+            str(public_root),
+            expect_ok=False,
+        )
+        self.assertIn(".github/workflows/release.yml:2", result.stdout)
 
 
 if __name__ == "__main__":

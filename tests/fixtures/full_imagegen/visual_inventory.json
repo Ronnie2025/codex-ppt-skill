@@ -1,0 +1,30 @@
+{
+  "fixture_kind": "public_imagegen_regression",
+  "slide_size_px": [1920, 1080],
+  "final_deck_type": "semantic_editable_replica",
+  "source_image_policy": "synthetic fixture; no customer or reference slide media",
+  "font_face": "Arial",
+  "items": [
+    {
+      "id": "fixture_title",
+      "class": "text",
+      "text": "Full-imagegen provenance fixture",
+      "bbox_px": [140, 110, 1120, 90],
+      "font_size": 30,
+      "bold": true
+    },
+    {
+      "id": "fixture_rule",
+      "class": "line_native",
+      "bbox_px": [140, 220, 1640, 0],
+      "line": "D7DEE8",
+      "line_width": 2
+    },
+    {
+      "id": "audio_waveform_01",
+      "class": "imagegen_asset",
+      "bbox_px": [690, 270, 540, 540],
+      "semantic_unit_count": 1
+    }
+  ]
+}

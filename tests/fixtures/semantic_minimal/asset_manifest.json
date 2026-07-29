@@ -1,11 +1,10 @@
 [
   {
     "semantic_unit_id": "domain_icon_01",
-    "source_type": "imagegen_asset",
+    "source_type": "provided_asset",
     "asset_path": "assets/domain_icon_01.png",
+    "asset_sha256": "4c6df147d1ef6faa4e639c705ed4de6f4a0251289761d5364157c1fd9a7bfbed",
     "semantic_unit_count": 1,
-    "generated_grid": "generated/synthetic_grid.png",
-    "grid_cell": [0, 0],
     "placement_rule": "uniform contain scaling; no one-axis stretch"
   }
 ]

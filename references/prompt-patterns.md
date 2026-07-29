@@ -2,6 +2,17 @@
 
 本文件用于生成逐页提示词。提示词要足够具体，能指导 imagegen 生成完整幻灯片；但不要把文字塞得过密，避免小字不可读。
 
+## 目录
+
+- [逐页提示词结构](#逐页提示词结构)
+- [全局风格块](#全局风格块)
+- [常用版式](#常用版式)
+- [中文文字控制](#中文文字控制)
+- [语义资产网格提示词](#语义资产网格提示词)
+- [Path B full-imagegen strict 提示词](#path-b-full-imagegen-strict-提示词)
+- [通用示例：风险升级路径页](#通用示例风险升级路径页)
+- [通用示例：优先级矩阵页](#通用示例优先级矩阵页)
+
 ## 逐页提示词结构
 
 ```text
@@ -97,6 +108,35 @@ no readable text, no numbers, no labels, no watermark, no logo, no QR code, no c
 ```
 
 生成后用 `scripts/grid_cut.py` 切成一个语义单元一个 PNG，再插入 PPT。
+
+## Path B full-imagegen strict 提示词
+
+reference page 与局部 crop 只用于给 imagegen 提供风格和对象身份上下文。
+提示词必须要求重新绘制完整独立对象；不得要求复制裁片、修复裁片或保留
+裁片边界。中心主视觉、复杂箭头、3D 物体和曾经切图失败的元素必须单独
+生成：
+
+```text
+Regenerate one standalone semantic visual for an editable PowerPoint replica.
+Use the full reference page for style and the local reference crop only for
+object identity. Redraw the complete object; do not return or repair a crop.
+
+Semantic unit id: {semantic_unit_id}
+Object: {precise visual description}
+Target aspect ratio: {ratio}
+Style: {materials, palette, lighting, perspective}
+Background: uniform chroma key #00ff00 or transparent when supported.
+
+Negative constraints:
+no readable text, no number, no label, no watermark, no logo, no QR code,
+no card frame, no slide background, no crop border, no neighboring fragment,
+no clipped edge, no shadow cut off by the canvas.
+```
+
+每次调用后把 semantic unit、prompt id、reference context、generated output
+和逐资产检查结果写入 `generation_records.jsonl`。示例见
+`templates/generation_records.example.jsonl`。输出若有残字、相邻碎片、
+色键残留或贴边裁切，应重抽，不要在 PPT 中缩小遮掩。
 
 ## 通用示例：风险升级路径页
 

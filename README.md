@@ -2,6 +2,10 @@
 
 面向中文 toB 商业汇报的 Codex PPT 工作流 skill：既可以生成高视觉图片型 PPT，也可以把图片页、截图页、整页生图页拆成更可编辑的 PowerPoint。
 
+当前候选版本：`v0.2.0-rc.1`。仓库只安装一个
+`imagegen-scene-ppt` skill；路径 A、B、C 是同一 skill 内的路由，不是三个
+独立 skill。
+
 它不是一个一键万能 PPT SaaS，而是一套给 Codex 使用的工作流和工具箱。重点是把 PPT 生成、图片页封装、元素重组、SVG 拆解这些路径分清楚，让用户知道什么时候该追求视觉效果，什么时候该追求可编辑性。
 
 ## 文件说明
@@ -25,7 +29,7 @@
 | 路径 | 适合目标 | 最终交付 | 关键边界 |
 |---|---|---|---|
 | A 整页生图 PPT | 新做方案汇报、售前材料、培训讲解、复盘展示，优先看起来好 | PPTX / PDF / PNG / 汇总预览图 / 逐页提示词 | 正文、图表和版式在图片里，不承诺全元素可编辑 |
-| B 元素重组 | 已有图片页或 A 生成的页图，要重建为实用级可编辑 PPTX | 可编辑 PPTX / asset_manifest / 验证报告 / 渲染差异图 | 原图只做参考，不能把整页原图或原图硬裁片当最终素材 |
+| B full-imagegen strict 元素重组 | 已有图片页或 A 生成的页图，要重建为实用级可编辑 PPTX | 可编辑 PPTX / generation records / asset manifest / 验证报告 / 渲染差异图 | 每个语义视觉都由 imagegen 重新生成；reference crop 只做上下文 |
 | C SVG 拆解 | 已有图片页或 A 生成的页图，只要 SVG、文档/网页复用或低成本结构样板 | SVG / SVG 预览 / 可选 PPTX 嵌入 | SVG 导入 PowerPoint 后未必保持内部对象稳定可编辑，不能当成完整 PPT 反编译 |
 
 ## 模块一：PPT 生成
@@ -82,15 +86,20 @@
 |---|---|
 | ![元素重组效果](./assets/examples/decompose-element-rebuild.png) | ![SVG 拆解效果](./assets/examples/decompose-svg-redraw.png) |
 
-### 元素重组流程
+### full-imagegen strict 元素重组流程
 
 1. 以原始截图、图片页或路径 A 生成的页图为参考，建立 `visual_inventory.json`，把页面拆成文字、容器、图标、箭头、装饰、3D 元素、风险标记等对象。
 2. 建立 `asset_anchors.json`，记录每个待生成元素的 bbox、含义、目标尺寸和层级。
-3. 用 imagegen/API 根据整页参考图和局部上下文生成 isolated asset grid。要求无文字、无数字、无标签、无卡片框、无背景碎片。
-4. 用 `make cut` 或 `scripts/grid_cut.py` 切成一个元素一个透明 PNG。
-5. 用 PPT 原生文本框、形状、容器重建信息层；用透明资产插入图标、箭头、3D 装饰。
-6. 渲染 PPTX，使用 `make compare` 生成汇总预览图和差异热力图。
-7. 用 `make validate` 检查没有整页原图、没有参考图 hash、没有原图硬裁片媒体，并输出验证报告。
+3. 用 Codex imagegen 根据整页参考图和局部上下文重新生成所有语义视觉。reference crop 只提供上下文，不进入 `generated/`、`assets/` 或 PPTX。
+4. 小型同类图标可以生成 grid 后用 `make cut` 拆分；中心视觉、复杂箭头、3D 物体必须独立生成。用 `make register-assets` 登记 standalone 输出及 hash。
+5. Codex 默认用 `@oai/artifact-tool` 构建；文本、卡片和结构保持原生可编辑，图标、箭头和装饰是一语义单元一 PNG。无 Codex runtime 时可用 `python-pptx` portable fallback。
+6. 每页单独渲染并全尺寸检查自然换行、裁切、残边、z-order 和视觉差异；contact sheet 不能代替逐页 QA。
+7. 最终用 `make strict` 的 `full-imagegen` profile 验收。standard profile 最多返回 `DRAFT_ONLY`。
+
+严格门禁还会检查 raw imagegen 输出中的 OpenAI C2PA 标记，把
+`build_report.json` 与最终 PPTX、inventory、manifest 的 SHA-256 绑定，
+拒绝构建后被改过却仍沿用旧 QA 报告的文件；PPTX 内所有媒体必须登记且为
+独立 PNG。
 
 ### SVG 拆解流程
 
@@ -117,21 +126,35 @@
 
 ## 安装
 
-安装到 Codex skill 目录：
+推荐按 release tag 安装，便于复现和回滚：
 
 ```bash
 mkdir -p ~/.codex/skills
-git clone https://github.com/Ronnie2025/codex-ppt-skill.git ~/.codex/skills/imagegen-scene-ppt
+git clone --branch v0.2.0-rc.1 --depth 1 \
+  https://github.com/Ronnie2025/codex-ppt-skill.git \
+  ~/.codex/skills/imagegen-scene-ppt
 ```
 
 这里目录名使用 `imagegen-scene-ppt` 是为了和 `SKILL.md` 里的触发名保持一致；仓库名仍然是 `codex-ppt-skill`。
 
-已经安装过时更新：
+已经安装过时切换到候选版本：
 
 ```bash
 cd ~/.codex/skills/imagegen-scene-ppt
-git pull
+git fetch --tags
+git switch --detach v0.2.0-rc.1
 ```
+
+回滚时先查看可用 tag，再切回上一个已验证版本：
+
+```bash
+cd ~/.codex/skills/imagegen-scene-ppt
+git tag --sort=-version:refname
+git switch --detach <previous-tag>
+```
+
+若需要跟随开发主线，可执行 `git switch main && git pull --ff-only`；主线
+不如 tag 可复现，不建议用于正式交付环境。
 
 安装后重启 Codex。触发名是：
 
@@ -151,7 +174,7 @@ $imagegen-scene-ppt
 
 ## 快捷命令
 
-仓库提供 `Makefile`，用于少打长命令。先把依赖安装到 `make` 实际使用的 Python 里：
+仓库要求 Python 3.10 或更高版本。`Makefile` 用于少打长命令；先把依赖安装到 `make` 实际使用的 Python 里：
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -172,6 +195,7 @@ make PYTHON=.venv/bin/python demo
 ```bash
 make help
 make check
+make release-check
 ```
 
 完整命令列表以 `make help` 为准。
@@ -185,7 +209,14 @@ make pack IMAGES_DIR=./output/raw-slides OUT_PPTX=./output/deck.pptx PACK_ARGS="
 资产网格切分为透明 PNG：
 
 ```bash
-make cut GRID=./output/generated/icons_grid.png ROWS=3 COLS=4 NAMES=icon_01,icon_02,icon_03,icon_04,icon_05,icon_06,icon_07,icon_08,icon_09,icon_10,icon_11,icon_12 OUT_DIR=./output/assets MANIFEST=./output/asset_manifest.json
+make cut GRID=./output/generated/icons_grid.png ROWS=3 COLS=4 NAMES=icon_01,icon_02,icon_03,icon_04,icon_05,icon_06,icon_07,icon_08,icon_09,icon_10,icon_11,icon_12 SOURCE_TYPE=imagegen_asset OUT_DIR=./output/assets MANIFEST=./output/asset_manifest.json
+```
+
+登记 imagegen standalone 输出并审计透明资产：
+
+```bash
+make register-assets SPEC=./prompts/generated_assets.json MANIFEST=./asset_manifest.json
+make asset-audit MANIFEST=./asset_manifest.json ASSET_AUDIT_REPORT=./reports/asset_audit.json
 ```
 
 参考图和渲染图对比：
@@ -198,6 +229,20 @@ make compare REF=./output/reference/page-01.png RENDER=./output/render/page-01.p
 
 ```bash
 make validate PPTX=./output/reconstructed.pptx REF=./output/reference/page-01.png MANIFEST=./output/asset_manifest.json INVENTORY=./output/visual_inventory.json REPORT=./output/validation_report.md
+```
+
+正式 Path B 使用严格门禁：
+
+```bash
+make strict \
+  INVENTORY=./visual_inventory.json \
+  MANIFEST=./asset_manifest.json \
+  ANCHORS=./asset_anchors.json \
+  GENERATION_RECORDS=./generation_records.jsonl \
+  FORBIDDEN_MEDIA_DIRS="./reference ./reference_crops" \
+  PPTX=./output/reconstructed.pptx \
+  BUILD_REPORT=./reports/build_report.json \
+  REPORT=./reports/validation.md
 ```
 
 内置演示命令会写入 `output/demo/`，用于确认本机工具链可跑：
@@ -215,6 +260,8 @@ make compare-demo
 |---|---|
 | `scripts/package_image_deck.py` | 将整页图片统一裁切为 16:9，叠加真实 Logo，封装为 PPTX，可选导出 PDF 和汇总预览图 |
 | `scripts/grid_cut.py` | 将 imagegen 生成的 asset grid 切成单个透明 PNG，并生成 `asset_manifest.json` |
+| `scripts/register_generated_assets.py` | 登记 standalone imagegen 输出、最终资产路径和 SHA-256 |
+| `scripts/audit_generated_assets.py` | 检查透明边缘、贴边裁切与色键残留 |
 | `scripts/compare_render.py` | 将参考图和渲染图生成差异热区、指标和汇总预览图 |
 | `scripts/validate_semantic_deck.py` | 检查 PPTX 是否嵌入参考图、整页媒体或不合规 manifest |
 | `scripts/audit_pptx_editability.py` | 快速判断 PPTX 是否像图片页、是否混合文字与图片、是否含 SVG 媒体 |
@@ -226,6 +273,10 @@ codex-ppt-skill/
 ├── SKILL.md
 ├── README.md
 ├── Makefile
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── release.yml
 ├── agents/
 │   └── openai.yaml
 ├── assets/
@@ -233,20 +284,34 @@ codex-ppt-skill/
 │   └── workflow/
 ├── references/
 │   ├── limitations.md
+│   ├── artifact-tool-builder.md
 │   ├── prompt-patterns.md
 │   ├── publication-boundaries.md
 │   └── semantic-replica-workflow.md
 ├── scripts/
+│   ├── audit_generated_assets.py
 │   ├── audit_pptx_editability.py
 │   ├── audit_public_skill.py
+│   ├── build_semantic_deck.py
+│   ├── clean_assets.py
 │   ├── compare_render.py
 │   ├── grid_cut.py
+│   ├── init_semantic_project.py
 │   ├── package_image_deck.py
-│   └── validate_semantic_deck.py
-└── templates/
-    ├── asset_manifest.example.json
-    ├── conversion_report.template.md
-    └── visual_inventory.example.json
+│   ├── register_generated_assets.py
+│   ├── validate_semantic_deck.py
+│   └── validate_semantic_inputs.py
+├── templates/
+│   ├── asset_manifest.example.json
+│   ├── generation_records.example.jsonl
+│   ├── build-artifact-deck.example.mjs
+│   ├── conversion_report.template.md
+│   └── visual_inventory.example.json
+└── tests/
+    ├── fixtures/
+    │   ├── full_imagegen/
+    │   └── semantic_minimal/
+    └── test_semantic_workflow.py
 ```
 
 ## 设计原则
